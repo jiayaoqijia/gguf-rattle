@@ -1,0 +1,81 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Err, List, None, Ok, Option, Result, Some, [], cond, false, length, ltb, true, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.core.specs.Sequences.Slice use between
+from Rattle.gguf.specs use Bytes, room, word, le, signed_word
+from Rattle.gguf.types use GgufError
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+from Rattle.core.specs.Numbers.Int use signed
+from native.List use get_elem?, lengths
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub one-item : (s : List ℕ) (a : ℕ) → length s ≡ 1 → get_elem? s 0 ≡ Some a → a ∷ [] ≡ s
+one-item [] _ n _ = absurd (grind only n)
+one-item (x ∷ []) a _ e = grind only (e)
+one-item (_ ∷ _ ∷ _) _ n _ = absurd (grind only n)
+
+pub two-items : (s : List ℕ) (a b : ℕ) → length s ≡ 2 → get_elem? s 0 ≡ Some a → get_elem? s 1 ≡ Some b
+    → a ∷ b ∷ [] ≡ s
+two-items (x ∷ y ∷ []) a b _ e0 e1 = grind only (e0, e1)
+two-items [] _ _ n _ _ = absurd (grind only n)
+two-items (_ ∷ []) _ _ n _ _ = absurd (grind only n)
+two-items (_ ∷ _ ∷ _ ∷ _) _ _ n _ _ = absurd (grind only n)
+
+pub four-items : (s : List ℕ) (a b c d : ℕ) → length s ≡ 4
+    → get_elem? s 0 ≡ Some a → get_elem? s 1 ≡ Some b → get_elem? s 2 ≡ Some c → get_elem? s 3 ≡ Some d
+    → a ∷ b ∷ c ∷ d ∷ [] ≡ s
+four-items (x0 ∷ x1 ∷ x2 ∷ x3 ∷ []) a b c d _ e0 e1 e2 e3 = grind only (e0, e1, e2, e3)
+four-items [] _ _ _ _ n _ _ _ _ = absurd (grind only n)
+four-items (_ ∷ []) _ _ _ _ n _ _ _ _ = absurd (grind only n)
+four-items (_ ∷ _ ∷ []) _ _ _ _ n _ _ _ _ = absurd (grind only n)
+four-items (_ ∷ _ ∷ _ ∷ []) _ _ _ _ n _ _ _ _ = absurd (grind only n)
+four-items (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) _ _ _ _ n _ _ _ _ = absurd (grind only n)
+
+pub eight-items : (s : List ℕ) (a b c d e f g h : ℕ) → length s ≡ 8
+    → get_elem? s 0 ≡ Some a → get_elem? s 1 ≡ Some b → get_elem? s 2 ≡ Some c → get_elem? s 3 ≡ Some d
+    → get_elem? s 4 ≡ Some e → get_elem? s 5 ≡ Some f → get_elem? s 6 ≡ Some g → get_elem? s 7 ≡ Some h
+    → a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ [] ≡ s
+eight-items (x0 ∷ x1 ∷ x2 ∷ x3 ∷ x4 ∷ x5 ∷ x6 ∷ x7 ∷ []) a b c d e f g h _ e0 e1 e2 e3 e4 e5 e6 e7 =
+    grind only (e0, e1, e2, e3, e4, e5, e6, e7)
+eight-items [] _ _ _ _ _ _ _ _ n _ _ _ _ _ _ _ _ = absurd (grind only n)
+eight-items (_ ∷ []) _ _ _ _ _ _ _ _ n _ _ _ _ _ _ _ _ = absurd (grind only n)
+eight-items (_ ∷ _ ∷ []) _ _ _ _ _ _ _ _ n _ _ _ _ _ _ _ _ = absurd (grind only n)
+eight-items (_ ∷ _ ∷ _ ∷ []) _ _ _ _ _ _ _ _ n _ _ _ _ _ _ _ _ = absurd (grind only n)
+eight-items (_ ∷ _ ∷ _ ∷ _ ∷ []) _ _ _ _ _ _ _ _ n _ _ _ _ _ _ _ _ = absurd (grind only n)
+eight-items (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) _ _ _ _ _ _ _ _ n _ _ _ _ _ _ _ _ = absurd (grind only n)
+eight-items (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) _ _ _ _ _ _ _ _ n _ _ _ _ _ _ _ _ = absurd (grind only n)
+eight-items (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) _ _ _ _ _ _ _ _ n _ _ _ _ _ _ _ _ = absurd (grind only n)
+eight-items (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) _ _ _ _ _ _ _ _ n _ _ _ _ _ _ _ _ = absurd (grind only n)
+
+-- If there is room for `n` bytes, they are the `n` bytes that the word is read from.
+pub room-ok : (b : Bytes) (at n e : ℕ) → at ≤ length b → room b at n ≡ Ok e → (e ≡ at + n) × (at + n ≤ length b)
+room-ok b at n e inside ok = go (ltb (length b - at) n) refl
+  where
+    go : (c : _) → ltb (length b - at) n ≡ c → (e ≡ at + n) × (at + n ≤ length b)
+    go true is = absurd (grind_qf only (is, ok))
+    go false is = (sym (grind_qf only (is, ok)), grind only (is, inside))
+
+pub piece-length : (b : Bytes) (at n : ℕ) → at + n ≤ length b → length (between b at (at + n)) ≡ n
+piece-length b at n fits = grind (lengths, fits)
+
+pub word-ok : (n : ℕ) (b : Bytes) (at e x : ℕ) → at ≤ length b → room b at n ≡ Ok e → x ≡ of_little_endian (between b at e)
+    → Ok (x, e) ≡ word n b at
+word-ok n b at e x inside ok is = go (ltb (length b - at) n) refl
+  where
+    go : (c : _) → ltb (length b - at) n ≡ c → Ok (x, e) ≡ word n b at
+    go true c = absurd (grind_qf only (c, ok))
+    go false c = let same : e ≡ at + n = (room-ok b at n e inside ok).0 in grind_qf only (c, is, same)
+
+pub signed-ok : (n : ℕ) (b : Bytes) (at e : ℕ) (x : _) → at ≤ length b → room b at n ≡ Ok e
+    → x ≡ signed (8 * n) (of_little_endian (between b at e)) → Ok (x, e) ≡ signed_word n b at
+signed-ok n b at e x inside ok is = go (ltb (length b - at) n) refl
+  where
+    go : (c : _) → ltb (length b - at) n ≡ c → Ok (x, e) ≡ signed_word n b at
+    go true c = absurd (grind_qf only (c, ok))
+    go false c = let same : e ≡ at + n = (room-ok b at n e inside ok).0 in grind_qf only (c, is, same)
+
+pub piece : (b : Bytes) (at n e : ℕ) (s : List ℕ) → at ≤ length b → room b at n ≡ Ok e → s ≡ between b at e
+    → length s ≡ n
+piece b at n e s inside ok is =
+    let fits = room-ok b at n e inside ok in
+    rw (is, fits.0) (piece-length b at n fits.1)

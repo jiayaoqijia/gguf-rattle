@@ -1,0 +1,4 @@
+-- Copyright 2026 The gguf-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The example needs no definitions of its own: its contract uses the library's.

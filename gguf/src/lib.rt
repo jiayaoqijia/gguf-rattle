@@ -1,0 +1,718 @@
+//! The GGUF file format: a header, key-value metadata, the tensors' names, shapes, types and places, and the
+//! tensors' bytes. It reads as candle-core's `gguf_file.rs` reads, and also checks where each tensor's bytes lie.
+//! The reader accepts exactly the files of the definition in `specs`, and for any bytes it gives an answer.
+#![targets("x86_64-linux")]
+#![total]
+
+use std::collections::BTreeMap;
+
+/// The alignment of the tensors' data when the metadata names none.
+pub const DEFAULT_ALIGNMENT: u64 = 32;
+/// The longest string, and the most array items, tensors or metadata entries, that a file may have.
+pub const GGUF_MAX_STRING_LENGTH: u64 = 1073741824;
+pub const GGUF_MAX_ARRAY_ELEMENTS: u64 = 1073741824;
+/// The most dimensions that a tensor may have.
+pub const GGUF_MAX_TENSOR_DIMS: u32 = 4;
+/// How deep arrays may nest: a value at a depth beyond this is refused.
+pub const GGUF_MAX_VALUE_DEPTH: usize = 64;
+
+/// The version of the file. Version 1 writes lengths and counts in 4 bytes, the others in 8.
+#[derive(Clone, Copy, PartialEq, Eq, Drop)]
+pub enum VersionedMagic {
+    GgufV1,
+    GgufV2,
+    GgufV3,
+}
+
+/// The type of a metadata value, as the file numbers it.
+#[derive(Clone, Copy, PartialEq, Eq, Drop)]
+pub enum ValueType {
+    VU8,
+    VI8,
+    VU16,
+    VI16,
+    VU32,
+    VI32,
+    VU64,
+    VI64,
+    VF32,
+    VF64,
+    VBool,
+    VString,
+    VArray,
+}
+
+/// A metadata value. A string is its bytes, with any zero bytes at its end left out, as candle-core does.
+#[derive(Drop)]
+#[total]
+pub enum Value {
+    U8(u8),
+    I8(i8),
+    U16(u16),
+    I16(i16),
+    U32(u32),
+    I32(i32),
+    U64(u64),
+    I64(i64),
+    F32(f32),
+    F64(f64),
+    Bool(bool),
+    String(Vec<u8>),
+    Array(Vec<Value>),
+}
+
+/// The type of a tensor's elements: those that candle-core reads.
+#[derive(Clone, Copy, PartialEq, Eq, Drop)]
+pub enum GgmlDType {
+    F32,
+    F16,
+    BF16,
+    Q4_0,
+    Q4_1,
+    Q5_0,
+    Q5_1,
+    Q8_0,
+    Q8_1,
+    Q2K,
+    Q3K,
+    Q4K,
+    Q5K,
+    Q6K,
+    Q8K,
+}
+
+/// Why some bytes are not a GGUF file, in the order that the reader finds out.
+#[derive(Clone, Copy, PartialEq, Eq, Drop)]
+pub enum GgufError {
+    /// The file ends inside a number or a string.
+    UnexpectedEnd,
+    UnknownMagic(u32),
+    UnsupportedVersion(u32),
+    TooManyTensors,
+    TooManyEntries,
+    /// The counts in the header need more bytes than the file has.
+    HeaderPastEnd,
+    StringTooLong,
+    StringPastEnd,
+    DepthExceeded,
+    BadBool(u8),
+    UnknownValueType(u32),
+    ArrayTooLong,
+    ArrayPastEnd,
+    TooManyDimensions(u32),
+    UnknownDType(u32),
+    /// `general.alignment` is 0 or not a multiple of 8.
+    BadAlignment(u64),
+    /// A tensor's number of elements or of bytes reaches 2^64.
+    SizeOverflow,
+    /// A tensor's number of elements is not a whole number of its type's blocks.
+    NotWholeBlocks,
+    /// A tensor's offset is not a multiple of the alignment.
+    MisalignedTensor,
+    /// A tensor's bytes end past the file's end.
+    TensorPastEnd,
+}
+
+/// A tensor's type, shape (the file's dimensions in reverse order, as candle-core gives them), offset from the
+/// start of the tensors' data, and size in bytes.
+#[derive(Drop)]
+pub struct TensorInfo {
+    pub ggml_dtype: GgmlDType,
+    pub shape: Vec<u64>,
+    pub offset: u64,
+    pub size: u64,
+}
+
+/// What a file says. Each map has a name's last entry, as candle-core's maps do.
+#[derive(Drop)]
+pub struct Content {
+    pub magic: VersionedMagic,
+    pub metadata: BTreeMap<Vec<u8>, Value>,
+    pub tensor_infos: BTreeMap<Vec<u8>, TensorInfo>,
+    pub tensor_data_offset: u64,
+}
+
+// ---- Numbers
+
+/// The end of `n` bytes at `pos`, if the file has them.
+fn room(bytes: &[u8], pos: usize, n: usize) -> Result<usize, GgufError>
+    requires { pos ≤ length bytes.now }
+    ensures { result ≡ specs.room bytes.now pos n }
+{
+    if bytes.len() - pos < n { return Err(GgufError::UnexpectedEnd); }
+    Ok(pos + n)
+}
+
+fn u8_at(bytes: &[u8], pos: usize) -> Result<(u8, usize), GgufError>
+    requires { pos ≤ length bytes.now }
+    ensures { result ≡ specs.word 1 bytes.now pos }
+{
+    let end = room(bytes, pos, 1)?;
+    let s = &bytes[pos..end];
+    Ok((u8::from_le_bytes([s[0]]), end))
+}
+
+fn u16_at(bytes: &[u8], pos: usize) -> Result<(u16, usize), GgufError>
+    requires { pos ≤ length bytes.now }
+    ensures { result ≡ specs.word 2 bytes.now pos }
+{
+    let end = room(bytes, pos, 2)?;
+    let s = &bytes[pos..end];
+    Ok((u16::from_le_bytes([s[0], s[1]]), end))
+}
+
+fn u32_at(bytes: &[u8], pos: usize) -> Result<(u32, usize), GgufError>
+    requires { pos ≤ length bytes.now }
+    ensures { result ≡ specs.word 4 bytes.now pos }
+{
+    let end = room(bytes, pos, 4)?;
+    let s = &bytes[pos..end];
+    Ok((u32::from_le_bytes([s[0], s[1], s[2], s[3]]), end))
+}
+
+fn u64_at(bytes: &[u8], pos: usize) -> Result<(u64, usize), GgufError>
+    requires { pos ≤ length bytes.now }
+    ensures { result ≡ specs.word 8 bytes.now pos }
+{
+    let end = room(bytes, pos, 8)?;
+    let s = &bytes[pos..end];
+    Ok((u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]), end))
+}
+
+fn i8_at(bytes: &[u8], pos: usize) -> Result<(i8, usize), GgufError>
+    requires { pos ≤ length bytes.now }
+    ensures { result ≡ specs.signed_word 1 bytes.now pos }
+{
+    let end = room(bytes, pos, 1)?;
+    let s = &bytes[pos..end];
+    Ok((i8::from_le_bytes([s[0]]), end))
+}
+
+fn i16_at(bytes: &[u8], pos: usize) -> Result<(i16, usize), GgufError>
+    requires { pos ≤ length bytes.now }
+    ensures { result ≡ specs.signed_word 2 bytes.now pos }
+{
+    let end = room(bytes, pos, 2)?;
+    let s = &bytes[pos..end];
+    Ok((i16::from_le_bytes([s[0], s[1]]), end))
+}
+
+fn i32_at(bytes: &[u8], pos: usize) -> Result<(i32, usize), GgufError>
+    requires { pos ≤ length bytes.now }
+    ensures { result ≡ specs.signed_word 4 bytes.now pos }
+{
+    let end = room(bytes, pos, 4)?;
+    let s = &bytes[pos..end];
+    Ok((i32::from_le_bytes([s[0], s[1], s[2], s[3]]), end))
+}
+
+fn i64_at(bytes: &[u8], pos: usize) -> Result<(i64, usize), GgufError>
+    requires { pos ≤ length bytes.now }
+    ensures { result ≡ specs.signed_word 8 bytes.now pos }
+{
+    let end = room(bytes, pos, 8)?;
+    let s = &bytes[pos..end];
+    Ok((i64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]), end))
+}
+
+/// A length or a count: 4 bytes in version 1, 8 in the others.
+fn length_at(bytes: &[u8], pos: usize, magic: VersionedMagic) -> Result<(u64, usize), GgufError>
+    requires { pos ≤ length bytes.now }
+    ensures { result ≡ specs.word (specs.prefix magic) bytes.now pos }
+{
+    match magic {
+        VersionedMagic::GgufV1 => {
+            let (n, end) = u32_at(bytes, pos)?;
+            Ok((n as u64, end))
+        }
+        _ => u64_at(bytes, pos),
+    }
+}
+
+// ---- Values
+
+/// The bytes of a string, without the zero bytes at its end.
+fn string_at(bytes: &[u8], pos: usize, magic: VersionedMagic) -> Result<(Vec<u8>, usize), GgufError>
+    requires { pos ≤ length bytes.now }
+    ensures { result ≡ specs.string magic bytes.now pos }
+{
+    let (len, start) = length_at(bytes, pos, magic)?;
+    if len > GGUF_MAX_STRING_LENGTH { return Err(GgufError::StringTooLong); }
+    if len > (bytes.len() - start) as u64 { return Err(GgufError::StringPastEnd); }
+    let end = start + len as usize;
+    let mut out = copy_of(&bytes[start..end]);
+    while out.len() > 0 && out[out.len() - 1] == 0 {
+        let _ = out.pop();
+    }
+    Ok((out, end))
+}
+
+fn value_type(t: u32) -> Result<ValueType, GgufError>
+    ensures { result ≡ specs.value_type t }
+{
+    match t {
+        0 => Ok(ValueType::VU8),
+        1 => Ok(ValueType::VI8),
+        2 => Ok(ValueType::VU16),
+        3 => Ok(ValueType::VI16),
+        4 => Ok(ValueType::VU32),
+        5 => Ok(ValueType::VI32),
+        6 => Ok(ValueType::VF32),
+        7 => Ok(ValueType::VBool),
+        8 => Ok(ValueType::VString),
+        9 => Ok(ValueType::VArray),
+        10 => Ok(ValueType::VU64),
+        11 => Ok(ValueType::VI64),
+        12 => Ok(ValueType::VF64),
+        _ => Err(GgufError::UnknownValueType(t)),
+    }
+}
+
+/// The fewest bytes that a value of this type takes.
+fn min_size(t: ValueType, magic: VersionedMagic) -> u64
+    ensures { result ≡ specs.min_size t magic }
+{
+    match t {
+        ValueType::VU8 => 1,
+        ValueType::VI8 => 1,
+        ValueType::VBool => 1,
+        ValueType::VU16 => 2,
+        ValueType::VI16 => 2,
+        ValueType::VU32 => 4,
+        ValueType::VI32 => 4,
+        ValueType::VF32 => 4,
+        ValueType::VU64 => 8,
+        ValueType::VI64 => 8,
+        ValueType::VF64 => 8,
+        ValueType::VString => specs_prefix(magic),
+        ValueType::VArray => 4 + specs_prefix(magic),
+    }
+}
+
+fn specs_prefix(magic: VersionedMagic) -> u64
+    ensures { result ≡ specs.prefix magic }
+{
+    match magic {
+        VersionedMagic::GgufV1 => 4,
+        _ => 8,
+    }
+}
+
+/// A value of type `t` at `pos`, `depth` arrays down.
+fn value_at(bytes: &[u8], pos: usize, magic: VersionedMagic, t: ValueType, depth: usize)
+    -> Result<(Value, usize), GgufError>
+    requires { pos ≤ length bytes.now }
+    ensures { result ≡ specs.value (65 - depth) magic t bytes.now pos }
+    ensures within { (r : _) → result ≡ Ok r → r.1 ≤ length bytes.now }
+{
+    if depth > GGUF_MAX_VALUE_DEPTH { return Err(GgufError::DepthExceeded); }
+    match t {
+        ValueType::VU8 => {
+            let (x, end) = u8_at(bytes, pos)?;
+            Ok((Value::U8(x), end))
+        }
+        ValueType::VI8 => {
+            let (x, end) = i8_at(bytes, pos)?;
+            Ok((Value::I8(x), end))
+        }
+        ValueType::VU16 => {
+            let (x, end) = u16_at(bytes, pos)?;
+            Ok((Value::U16(x), end))
+        }
+        ValueType::VI16 => {
+            let (x, end) = i16_at(bytes, pos)?;
+            Ok((Value::I16(x), end))
+        }
+        ValueType::VU32 => {
+            let (x, end) = u32_at(bytes, pos)?;
+            Ok((Value::U32(x), end))
+        }
+        ValueType::VI32 => {
+            let (x, end) = i32_at(bytes, pos)?;
+            Ok((Value::I32(x), end))
+        }
+        ValueType::VU64 => {
+            let (x, end) = u64_at(bytes, pos)?;
+            Ok((Value::U64(x), end))
+        }
+        ValueType::VI64 => {
+            let (x, end) = i64_at(bytes, pos)?;
+            Ok((Value::I64(x), end))
+        }
+        ValueType::VF32 => {
+            let (x, end) = u32_at(bytes, pos)?;
+            Ok((Value::F32(f32::from_bits(x)), end))
+        }
+        ValueType::VF64 => {
+            let (x, end) = u64_at(bytes, pos)?;
+            Ok((Value::F64(f64::from_bits(x)), end))
+        }
+        ValueType::VBool => {
+            let (x, end) = u8_at(bytes, pos)?;
+            if x == 0 { return Ok((Value::Bool(false), end)); }
+            if x == 1 { return Ok((Value::Bool(true), end)); }
+            Err(GgufError::BadBool(x))
+        }
+        ValueType::VString => {
+            let (s, end) = string_at(bytes, pos, magic)?;
+            Ok((Value::String(s), end))
+        }
+        ValueType::VArray => array_at(bytes, pos, magic, depth),
+    }
+}
+
+/// An array at `pos`: the items' type, their number, and the items, one level further down.
+fn array_at(bytes: &[u8], pos: usize, magic: VersionedMagic, depth: usize) -> Result<(Value, usize), GgufError>
+    requires { pos ≤ length bytes.now }
+    requires { depth ≤ 64 }
+    ensures { result ≡ specs.array (specs.value (64 - depth) magic) magic bytes.now pos }
+    ensures within { (r : _) → result ≡ Ok r → r.1 ≤ length bytes.now }
+{
+    let (code, at) = u32_at(bytes, pos)?;
+    let t = value_type(code)?;
+    let (len, start) = length_at(bytes, at, magic)?;
+    if len > GGUF_MAX_ARRAY_ELEMENTS { return Err(GgufError::ArrayTooLong); }
+    if len * min_size(t, magic) > (bytes.len() - start) as u64 { return Err(GgufError::ArrayPastEnd); }
+    let mut items = Vec::new();
+    let mut p = start;
+    let mut i: u64 = 0;
+    while i < len {
+        let (v, q) = value_at(bytes, p, magic, t, depth + 1)?;
+        items.push(v);
+        p = q;
+        i += 1;
+    }
+    Ok((Value::Array(items), p))
+}
+
+impl Value {
+    /// The number, if this is a `u64` or a smaller unsigned number or a `bool`, as candle-core's `to_u64`.
+    pub fn to_u64(&self) -> Option<u64>
+        ensures { result ≡ specs.to_u64 self.now }
+    {
+        match self {
+            Value::U64(v) => Some(*v),
+            Value::U8(v) => Some(*v as u64),
+            Value::U16(v) => Some(*v as u64),
+            Value::U32(v) => Some(*v as u64),
+            Value::Bool(v) => Some(if *v { 1 } else { 0 }),
+            _ => None,
+        }
+    }
+
+    /// The bytes, if this is a string.
+    pub fn to_bytes(&self) -> Option<&[u8]>
+        ensures { specs.seen result ≡ specs.string_of self.now }
+    {
+        match self {
+            Value::String(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+// ---- Tensor infos
+
+fn dtype(t: u32) -> Result<GgmlDType, GgufError>
+    ensures { result ≡ specs.dtype t }
+{
+    match t {
+        0 => Ok(GgmlDType::F32),
+        1 => Ok(GgmlDType::F16),
+        2 => Ok(GgmlDType::Q4_0),
+        3 => Ok(GgmlDType::Q4_1),
+        6 => Ok(GgmlDType::Q5_0),
+        7 => Ok(GgmlDType::Q5_1),
+        8 => Ok(GgmlDType::Q8_0),
+        9 => Ok(GgmlDType::Q8_1),
+        10 => Ok(GgmlDType::Q2K),
+        11 => Ok(GgmlDType::Q3K),
+        12 => Ok(GgmlDType::Q4K),
+        13 => Ok(GgmlDType::Q5K),
+        14 => Ok(GgmlDType::Q6K),
+        15 => Ok(GgmlDType::Q8K),
+        30 => Ok(GgmlDType::BF16),
+        _ => Err(GgufError::UnknownDType(t)),
+    }
+}
+
+impl GgmlDType {
+    /// The number of elements in one block.
+    pub fn block_size(self) -> u64
+        ensures { result ≡ specs.block_size self }
+    {
+        match self {
+            GgmlDType::F32 => 1,
+            GgmlDType::F16 => 1,
+            GgmlDType::BF16 => 1,
+            GgmlDType::Q4_0 => 32,
+            GgmlDType::Q4_1 => 32,
+            GgmlDType::Q5_0 => 32,
+            GgmlDType::Q5_1 => 32,
+            GgmlDType::Q8_0 => 32,
+            GgmlDType::Q8_1 => 32,
+            _ => 256,
+        }
+    }
+
+    /// The number of bytes in one block.
+    pub fn type_size(self) -> u64
+        ensures { result ≡ specs.type_size self }
+    {
+        match self {
+            GgmlDType::F32 => 4,
+            GgmlDType::F16 => 2,
+            GgmlDType::BF16 => 2,
+            GgmlDType::Q4_0 => 18,
+            GgmlDType::Q4_1 => 20,
+            GgmlDType::Q5_0 => 22,
+            GgmlDType::Q5_1 => 24,
+            GgmlDType::Q8_0 => 34,
+            GgmlDType::Q8_1 => 36,
+            GgmlDType::Q2K => 84,
+            GgmlDType::Q3K => 110,
+            GgmlDType::Q4K => 144,
+            GgmlDType::Q5K => 176,
+            GgmlDType::Q6K => 210,
+            GgmlDType::Q8K => 292,
+        }
+    }
+}
+
+/// A tensor's name, dimensions, type and offset. Its size is left at 0 until the infos are all read.
+fn info_at(bytes: &[u8], pos: usize, magic: VersionedMagic) -> Result<((Vec<u8>, TensorInfo), usize), GgufError>
+    requires { pos ≤ length bytes.now }
+    ensures { result ≡ specs.info magic bytes.now pos }
+    ensures within { (r : _) → result ≡ Ok r → r.1 ≤ length bytes.now }
+{
+    let (name, at) = string_at(bytes, pos, magic)?;
+    let (n, start) = u32_at(bytes, at)?;
+    if n > GGUF_MAX_TENSOR_DIMS { return Err(GgufError::TooManyDimensions(n)); }
+    let mut shape = Vec::new();
+    let mut p = start;
+    let mut i: u32 = 0;
+    while i < n {
+        let (d, q) = length_at(bytes, p, magic)?;
+        shape.insert(0, d);
+        p = q;
+        i += 1;
+    }
+    let (code, q) = u32_at(bytes, p)?;
+    let ggml_dtype = dtype(code)?;
+    let (offset, end) = u64_at(bytes, q)?;
+    Ok(((name, TensorInfo { ggml_dtype, shape, offset, size: 0 }), end))
+}
+
+/// The number of elements of a shape, if no product on the way reaches 2^64.
+fn elements(shape: &[u64]) -> Option<u64>
+    ensures { result ≡ specs.elements 1 shape.now }
+{
+    let mut count: u64 = 1;
+    for &d in shape {
+        count = count.checked_mul(d)?;
+    }
+    Some(count)
+}
+
+/// The number of bytes that a tensor's type and shape need.
+fn size_of(t: GgmlDType, shape: &[u64]) -> Result<u64, GgufError>
+    ensures { result ≡ specs.size_of t shape.now }
+{
+    let Some(n) = elements(shape) else { return Err(GgufError::SizeOverflow); };
+    if n % t.block_size() != 0 { return Err(GgufError::NotWholeBlocks); }
+    match (n / t.block_size()).checked_mul(t.type_size()) {
+        Some(size) => Ok(size),
+        None => Err(GgufError::SizeOverflow),
+    }
+}
+
+/// Checks each tensor, in the order of their names, and gives it its size: its bytes are whole blocks, start at a multiple of
+/// the alignment, and end inside the file.
+fn place(infos: Vec<(Vec<u8>, TensorInfo)>, alignment: u64, base: u64, len: usize)
+    -> Result<Vec<(Vec<u8>, TensorInfo)>, GgufError>
+    requires { 0 < alignment }
+    ensures { result ≡ specs.placed alignment base len [] infos }
+{
+    let mut out = Vec::new();
+    for entry in infos {
+        let (name, info) = entry;
+        let TensorInfo { ggml_dtype, shape, offset, size: _ } = info;
+        let size = size_of(ggml_dtype, &shape)?;
+        if offset % alignment != 0 { return Err(GgufError::MisalignedTensor); }
+        let Some(start) = base.checked_add(offset) else { return Err(GgufError::TensorPastEnd); };
+        let Some(end) = start.checked_add(size) else { return Err(GgufError::TensorPastEnd); };
+        if end > len as u64 { return Err(GgufError::TensorPastEnd); }
+        out.push((name, TensorInfo { ggml_dtype, shape, offset, size }));
+    }
+    Ok(out)
+}
+
+// ---- The file
+
+/// Each name with the last value given for it, in the order of the names.
+fn by_name<K: Ord + Drop, V: Drop>(members: Vec<(K, V)>) -> BTreeMap<K, V>
+    ensures { result ≡ specs.table K-Ord.cmp [] members }
+{
+    let mut map = BTreeMap::new();
+    for kv in members {
+        let (k, v) = kv;
+        let _ = map.insert(k, v);
+    }
+    map
+}
+
+/// A map's entries, in the order of their keys.
+fn entries<K: Ord + Drop, V: Drop>(map: BTreeMap<K, V>) -> Vec<(K, V)>
+    ensures { result ≡ map }
+{
+    map.into_iter().collect()
+}
+
+fn magic_at(bytes: &[u8]) -> Result<VersionedMagic, GgufError>
+    ensures { result ≡ specs.magic bytes.now }
+    ensures within { (v : _) → result ≡ Ok v → 8 ≤ length bytes.now }
+{
+    let (m, at) = u32_at(bytes, 0)?;
+    if m != 1179993927 && m != 1195857222 { return Err(GgufError::UnknownMagic(m)); }
+    let (v, _) = u32_at(bytes, at)?;
+    match v {
+        1 => Ok(VersionedMagic::GgufV1),
+        2 => Ok(VersionedMagic::GgufV2),
+        3 => Ok(VersionedMagic::GgufV3),
+        _ => Err(GgufError::UnsupportedVersion(v)),
+    }
+}
+
+/// A key, the type of its value, and the value.
+fn entry_at(bytes: &[u8], pos: usize, magic: VersionedMagic) -> Result<((Vec<u8>, Value), usize), GgufError>
+    requires { pos ≤ length bytes.now }
+    ensures { result ≡ specs.entry magic bytes.now pos }
+    ensures within { (r : _) → result ≡ Ok r → r.1 ≤ length bytes.now }
+{
+    let (key, at) = string_at(bytes, pos, magic)?;
+    let (code, start) = u32_at(bytes, at)?;
+    let t = value_type(code)?;
+    let (v, end) = value_at(bytes, start, magic, t, 0)?;
+    Ok(((key, v), end))
+}
+
+/// The metadata's entries, in the file's order.
+fn entries_at(bytes: &[u8], pos: usize, magic: VersionedMagic, count: u64)
+    -> Result<(Vec<(Vec<u8>, Value)>, usize), GgufError>
+    requires { pos ≤ length bytes.now }
+    ensures { result ≡ specs.entries magic bytes.now count pos [] }
+    ensures within { (r : _) → result ≡ Ok r → r.1 ≤ length bytes.now }
+{
+    let mut out = Vec::new();
+    let mut p = pos;
+    let mut i: u64 = 0;
+    while i < count {
+        let (kv, q) = entry_at(bytes, p, magic)?;
+        out.push(kv);
+        p = q;
+        i += 1;
+    }
+    Ok((out, p))
+}
+
+/// The tensor infos, in the file's order.
+fn infos_at(bytes: &[u8], pos: usize, magic: VersionedMagic, count: u64)
+    -> Result<(Vec<(Vec<u8>, TensorInfo)>, usize), GgufError>
+    requires { pos ≤ length bytes.now }
+    ensures { result ≡ specs.infos magic bytes.now count pos [] }
+    ensures within { (r : _) → result ≡ Ok r → r.1 ≤ length bytes.now }
+{
+    let mut out = Vec::new();
+    let mut p = pos;
+    let mut i: u64 = 0;
+    while i < count {
+        let (info, q) = info_at(bytes, p, magic)?;
+        out.push(info);
+        p = q;
+        i += 1;
+    }
+    Ok((out, p))
+}
+
+/// The alignment that the metadata names, as candle-core reads it: an unsigned number of at most 32 bits, or a
+/// signed one that is not negative. Any other value, or none, means 32.
+fn alignment_of(metadata: &BTreeMap<Vec<u8>, Value>) -> u64
+    ensures { result ≡ specs.alignment_of metadata.now }
+    ensures small { result < 2 ^ 32 }
+{
+    let key = alignment_key();
+    match metadata.get(&key) {
+        Some(Value::U8(v)) => *v as u64,
+        Some(Value::U16(v)) => *v as u64,
+        Some(Value::U32(v)) => *v as u64,
+        Some(Value::I8(v)) => if *v >= 0 { *v as u64 } else { DEFAULT_ALIGNMENT },
+        Some(Value::I16(v)) => if *v >= 0 { *v as u64 } else { DEFAULT_ALIGNMENT },
+        Some(Value::I32(v)) => if *v >= 0 { *v as u64 } else { DEFAULT_ALIGNMENT },
+        _ => DEFAULT_ALIGNMENT,
+    }
+}
+
+/// The bytes of `general.alignment`.
+fn alignment_key() -> Vec<u8>
+    ensures { result ≡ specs.alignment_key }
+{
+    copy_of(&[103, 101, 110, 101, 114, 97, 108, 46, 97, 108, 105, 103, 110, 109, 101, 110, 116])
+}
+
+impl Content {
+    /// Reads a file. It never panics, and gives `Ok` exactly for the files of the definition.
+    pub fn read(bytes: &[u8]) -> Result<Content, GgufError>
+        ensures { result ≡ specs.read bytes.now }
+    {
+        let magic = magic_at(bytes)?;
+        let (tensor_count, at) = length_at(bytes, 8, magic)?;
+        let (metadata_kv_count, start) = length_at(bytes, at, magic)?;
+        if tensor_count > GGUF_MAX_ARRAY_ELEMENTS { return Err(GgufError::TooManyTensors); }
+        if metadata_kv_count > GGUF_MAX_ARRAY_ELEMENTS { return Err(GgufError::TooManyEntries); }
+        let prefix = specs_prefix(magic);
+        let needed = metadata_kv_count * (prefix + 5) + tensor_count * (prefix + 16);
+        if needed > (bytes.len() - start) as u64 { return Err(GgufError::HeaderPastEnd); }
+        let (kvs, p) = entries_at(bytes, start, magic, metadata_kv_count)?;
+        let (infos, end) = infos_at(bytes, p, magic, tensor_count)?;
+        let metadata = by_name(kvs);
+        let alignment = alignment_of(&metadata);
+        if alignment == 0 || alignment % 8 != 0 { return Err(GgufError::BadAlignment(alignment)); }
+        let tensor_data_offset = (end as u64 + alignment - 1) / alignment * alignment;
+        let placed = place(entries(by_name(infos)), alignment, tensor_data_offset, bytes.len())?;
+        Ok(Content { magic, metadata, tensor_infos: by_name(placed), tensor_data_offset })
+    }
+
+    /// The value of a metadata key.
+    pub fn get(&self, key: &[u8]) -> Option<&Value>
+        ensures { specs.seen result ≡ specs.lookup key.now self.now.metadata }
+    {
+        self.metadata.get(&copy_of(key))
+    }
+
+    /// A tensor's info.
+    pub fn tensor_info(&self, name: &[u8]) -> Option<&TensorInfo>
+        ensures { specs.seen result ≡ specs.lookup name.now self.now.tensor_infos }
+    {
+        self.tensor_infos.get(&copy_of(name))
+    }
+
+    /// The bytes of a tensor of a file that `read` gave this content for.
+    pub fn tensor_data<'a>(&self, bytes: &'a [u8], name: &[u8]) -> Option<&'a [u8]>
+        requires { specs.read bytes.now ≡ Ok self.now }
+        ensures { specs.seen result ≡ specs.tensor_data bytes.now self.now name.now }
+    {
+        let info = self.tensor_infos.get(&copy_of(name))?;
+        let start = (self.tensor_data_offset + info.offset) as usize;
+        Some(&bytes[start..start + info.size as usize])
+    }
+}
+
+fn copy_of(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ bytes.now }
+{
+    let mut out = Vec::new();
+    for &b in bytes {
+        out.push(b);
+    }
+    out
+}

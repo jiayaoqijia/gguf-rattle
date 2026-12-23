@@ -1,0 +1,27 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Drop ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.gguf.crate.invariants use size, size_of_items
+use Rattle.gguf.crate.needs as needs
+from Rattle.gguf.types use Value, Value-list-back
+from RattleGenerated.Prelude use List, [], ℕ, ◌+◌, ◌<◌, ◌∷◌
+from Prim.Native.Nat use suc, zero
+from std.Path use subst, sym
+
+-- Each value is smaller than the array that it is in.
+item_is_smaller : (items : List Value) (index : ℕ) (item : Value)
+    → HasAt items index item
+    → size item < 1 + size_of_items (Value-list-back items)
+item_is_smaller [] _ _ at = absurd (grind only at)
+item_is_smaller (_ ∷ _) zero _ at = grind only at
+item_is_smaller (_ ∷ rest) (suc index) item at = grind only (item_is_smaller rest index item at)
+
+pub Value-impl-Drop-drop-drop-value-field-0-ends {𝓁} : needs.Value-impl-Drop-drop-drop-value-field-0-ends-goal {𝓁}
+Value-impl-Drop-drop-drop-value-field-0-ends known _ limit within =
+    ( (λ index item at.
+        let smaller = item_is_smaller known.in-Array.field-0 index item at in
+        let in_whole = subst (λ whole. size item < size whole) (sym known.in-Array.is) smaller in
+        (record {}, omega only (in_whole, within)))
+    , (λ _ _ _. record {} , (λ _ _ _ _. record {} , (λ _ _ _. record {} , (λ _ _ _ _ _. record {} , record {}))))
+    , λ _. record {} )

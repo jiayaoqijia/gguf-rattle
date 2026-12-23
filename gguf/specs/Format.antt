@@ -1,0 +1,402 @@
+-- The GGUF format, as a reader of bytes that says, for any bytes, what file they are or why they are none.
+--
+-- It follows the format's own document (ggml's docs/gguf.md) and the reader of candle-core 0.11.1
+-- (src/quantized/gguf_file.rs), in the order that reader finds faults. After all that it reads, it checks
+-- what the document asks of the tensors: the alignment is a multiple of 8, and each tensor's offset is a multiple
+-- of it, and its bytes, as many as its type and shape need, end inside the file.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, leb, length, ltb, not, pos, true,
+    ℕ, ℤ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use of_little_endian, to_f32
+from Rattle.core.specs.Numbers.F64 use from_bits
+from Rattle.core.specs.Numbers.Int use signed, unsigned
+from Rattle.core.specs.Sequences.Slice use between
+from Rattle.core.specs.Traits.Cmp use Ordering, list_cmp, nat_cmp
+from Rattle.std.specs.Collections.BTree use altered, lookup as btree_lookup
+from RattleIntegers.Integer use ltb_ℤ
+from RattleOwnership.References use RefValue
+from native.List use get_or
+from std.Option use some
+from Rattle.gguf.types use
+    VersionedMagic, GgufV1, GgufV2, GgufV3,
+    ValueType, VU8, VI8, VU16, VI16, VU32, VI32, VU64, VI64, VF32, VF64, VBool, VString, VArray,
+    Value, U8, I8, U16, I16, U32, I32, U64, I64, F32, F64, Bool, String, Array, Value-list-back,
+    GgmlDType, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q8_1, Q2K, Q3K, Q4K, Q5K, Q6K, Q8K,
+    GgufError, UnexpectedEnd, UnknownMagic, UnsupportedVersion, TooManyTensors, TooManyEntries, HeaderPastEnd,
+    StringTooLong, StringPastEnd, DepthExceeded, BadBool, UnknownValueType, ArrayTooLong, ArrayPastEnd,
+    TooManyDimensions, UnknownDType, BadAlignment, SizeOverflow, NotWholeBlocks, MisalignedTensor, TensorPastEnd,
+    TensorInfo, Content
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+-- ---- Numbers
+
+-- The end of `n` bytes at `at`, if the file has them.
+abbrev pub room : Bytes → ℕ → ℕ → Result ℕ GgufError
+room b at n = cond (ltb (length b - at) n) (Err UnexpectedEnd) (Ok (at + n))
+
+-- The number in the `n` bytes at `at`, least significant first.
+abbrev pub le : ℕ → Bytes → ℕ → ℕ
+le n b at = of_little_endian (between b at (at + n))
+
+abbrev pub word : ℕ → Bytes → ℕ → Result (ℕ × ℕ) GgufError
+word n b at = cond (ltb (length b - at) n) (Err UnexpectedEnd) (Ok (le n b at, at + n))
+
+abbrev pub signed_word : ℕ → Bytes → ℕ → Result (ℤ × ℕ) GgufError
+signed_word n b at = cond (ltb (length b - at) n) (Err UnexpectedEnd) (Ok (signed (8 * n) (le n b at), at + n))
+
+-- What comes next, if a read gave a value and where it ends.
+abbrev pub then : {A B : Type 0} → Result (A × ℕ) GgufError → (A → ℕ → Result B GgufError) → Result B GgufError
+then (Err e) _ = Err e
+then (Ok r) f = f r.0 r.1
+
+-- The bytes of a length or a count.
+abbrev pub prefix : VersionedMagic → ℕ
+prefix GgufV1 = 4
+prefix GgufV2 = 8
+prefix GgufV3 = 8
+
+-- ---- Strings
+
+abbrev pub take_n : ℕ → Bytes → Bytes
+take_n n s = between s 0 n
+
+-- A string without its zero bytes at the end, of which `n` may still be dropped.
+abbrev pub trim_from : ℕ → Bytes → Bytes
+trim_from zero s = s
+trim_from (suc n) s = cond (eqb (get_or s n 1) 0) (trim_from n (take_n n s)) s
+
+abbrev pub trim : Bytes → Bytes
+trim s = trim_from (length s) s
+
+-- A length, then that many bytes. candle-core refuses a length beyond 2^30.
+abbrev pub string : VersionedMagic → Bytes → ℕ → Result (Bytes × ℕ) GgufError
+string v b at = then (word (prefix v) b at) (λ len start.
+    cond (ltb 1073741824 len) (Err StringTooLong)
+    (cond (ltb (length b - start) len) (Err StringPastEnd)
+    (Ok (trim (between b start (start + len)), start + len))))
+
+-- ---- Values
+
+abbrev pub value_type : ℕ → Result ValueType GgufError
+value_type t =
+    cond (eqb t 0) (Ok VU8) (cond (eqb t 1) (Ok VI8) (cond (eqb t 2) (Ok VU16) (cond (eqb t 3) (Ok VI16)
+    (cond (eqb t 4) (Ok VU32) (cond (eqb t 5) (Ok VI32) (cond (eqb t 6) (Ok VF32) (cond (eqb t 7) (Ok VBool)
+    (cond (eqb t 8) (Ok VString) (cond (eqb t 9) (Ok VArray) (cond (eqb t 10) (Ok VU64) (cond (eqb t 11) (Ok VI64)
+    (cond (eqb t 12) (Ok VF64) (Err (UnknownValueType t))))))))))))))
+
+-- The fewest bytes that a value of a type takes.
+abbrev pub min_size : ValueType → VersionedMagic → ℕ
+min_size VU8 _ = 1
+min_size VI8 _ = 1
+min_size VBool _ = 1
+min_size VU16 _ = 2
+min_size VI16 _ = 2
+min_size VU32 _ = 4
+min_size VI32 _ = 4
+min_size VF32 _ = 4
+min_size VU64 _ = 8
+min_size VI64 _ = 8
+min_size VF64 _ = 8
+min_size VString v = prefix v
+min_size VArray v = 4 + prefix v
+
+abbrev pub Reader : Type 0
+Reader = Bytes → ℕ → Result (Value × ℕ) GgufError
+
+-- `n` items, each read by `item`, after `acc`.
+abbrev pub items : Reader → Bytes → ℕ → ℕ → List Value → Result (List Value × ℕ) GgufError
+items item b zero at acc = Ok (acc, at)
+items item b (suc n) at acc = then (item b at) (λ x e. items item b n e (acc ++ [ x ]))
+
+abbrev pub array_of : (ValueType → Reader) → VersionedMagic → Bytes → ℕ → Result ValueType GgufError
+    → Result (Value × ℕ) GgufError
+array_of item v b at (Err e) = Err e
+array_of item v b at (Ok t) = then (word (prefix v) b at) (λ len start.
+    cond (ltb 1073741824 len) (Err ArrayTooLong)
+    (cond (ltb (length b - start) (len * min_size t v)) (Err ArrayPastEnd)
+    (then (items (item t) b len start []) (λ xs e. Ok (Array (Value-list-back xs), e)))))
+
+-- An array: the items' type, their number, and the items, each read by `item`.
+abbrev pub array : (ValueType → Reader) → VersionedMagic → Reader
+array item v b at = then (word 4 b at) (λ code start. array_of item v b start (value_type code))
+
+abbrev pub bool_of : ℕ → ℕ → Result (Value × ℕ) GgufError
+bool_of x e = cond (eqb x 0) (Ok (Bool false, e)) (cond (eqb x 1) (Ok (Bool true, e)) (Err (BadBool x)))
+
+-- A value of a type, with `levels` levels of arrays still allowed: a value at depth `d` has `65 - d`.
+abbrev pub value : ℕ → VersionedMagic → ValueType → Reader
+value zero _ _ _ _ = Err DepthExceeded
+value (suc _) _ VU8 b at = then (word 1 b at) (λ x e. Ok (U8 x, e))
+value (suc _) _ VI8 b at = then (signed_word 1 b at) (λ x e. Ok (I8 x, e))
+value (suc _) _ VU16 b at = then (word 2 b at) (λ x e. Ok (U16 x, e))
+value (suc _) _ VI16 b at = then (signed_word 2 b at) (λ x e. Ok (I16 x, e))
+value (suc _) _ VU32 b at = then (word 4 b at) (λ x e. Ok (U32 x, e))
+value (suc _) _ VI32 b at = then (signed_word 4 b at) (λ x e. Ok (I32 x, e))
+value (suc _) _ VU64 b at = then (word 8 b at) (λ x e. Ok (U64 x, e))
+value (suc _) _ VI64 b at = then (signed_word 8 b at) (λ x e. Ok (I64 x, e))
+value (suc _) _ VF32 b at = then (word 4 b at) (λ x e. Ok (F32 (to_f32 x), e))
+value (suc _) _ VF64 b at = then (word 8 b at) (λ x e. Ok (F64 (from_bits x), e))
+value (suc _) _ VBool b at = then (word 1 b at) bool_of
+value (suc _) v VString b at = then (string v b at) (λ s e. Ok (String s, e))
+value (suc levels) v VArray b at = array (value levels v) v b at
+
+abbrev pub to_u64 : Value → Option ℕ
+to_u64 (U8 x) = Some x
+to_u64 (I8 _) = None
+to_u64 (U16 x) = Some x
+to_u64 (I16 _) = None
+to_u64 (U32 x) = Some x
+to_u64 (I32 _) = None
+to_u64 (U64 x) = Some x
+to_u64 (I64 _) = None
+to_u64 (F32 _) = None
+to_u64 (F64 _) = None
+to_u64 (Bool x) = Some (cond x 1 0)
+to_u64 (String _) = None
+to_u64 (Array _) = None
+
+-- ---- The metadata
+
+abbrev pub entry_of : VersionedMagic → Bytes → ℕ → Bytes → Result ValueType GgufError
+    → Result ((Bytes × Value) × ℕ) GgufError
+entry_of v b at key (Err e) = Err e
+entry_of v b at key (Ok t) = then (value 65 v t b at) (λ x e. Ok ((key, x), e))
+
+-- A key, the number of its value's type, and the value, at depth 0.
+abbrev pub entry : VersionedMagic → Bytes → ℕ → Result ((Bytes × Value) × ℕ) GgufError
+entry v b at = then (string v b at) (λ key next. then (word 4 b next) (λ code start.
+    entry_of v b start key (value_type code)))
+
+abbrev pub entries : VersionedMagic → Bytes → ℕ → ℕ → List (Bytes × Value)
+    → Result (List (Bytes × Value) × ℕ) GgufError
+entries v b zero at acc = Ok (acc, at)
+entries v b (suc n) at acc = then (entry v b at) (λ kv e. entries v b n e (acc ++ [ kv ]))
+
+-- ---- Tensor infos
+
+abbrev pub dtype : ℕ → Result GgmlDType GgufError
+dtype t =
+    cond (eqb t 0) (Ok F32) (cond (eqb t 1) (Ok F16) (cond (eqb t 2) (Ok Q4_0) (cond (eqb t 3) (Ok Q4_1)
+    (cond (eqb t 6) (Ok Q5_0) (cond (eqb t 7) (Ok Q5_1) (cond (eqb t 8) (Ok Q8_0) (cond (eqb t 9) (Ok Q8_1)
+    (cond (eqb t 10) (Ok Q2K) (cond (eqb t 11) (Ok Q3K) (cond (eqb t 12) (Ok Q4K) (cond (eqb t 13) (Ok Q5K)
+    (cond (eqb t 14) (Ok Q6K) (cond (eqb t 15) (Ok Q8K) (cond (eqb t 30) (Ok BF16) (Err (UnknownDType t))))))))))))))))
+
+-- The elements in a block, and the bytes of a block, as ggml has them.
+abbrev pub block_size : GgmlDType → ℕ
+block_size F32 = 1
+block_size F16 = 1
+block_size BF16 = 1
+block_size Q4_0 = 32
+block_size Q4_1 = 32
+block_size Q5_0 = 32
+block_size Q5_1 = 32
+block_size Q8_0 = 32
+block_size Q8_1 = 32
+block_size Q2K = 256
+block_size Q3K = 256
+block_size Q4K = 256
+block_size Q5K = 256
+block_size Q6K = 256
+block_size Q8K = 256
+
+abbrev pub type_size : GgmlDType → ℕ
+type_size F32 = 4
+type_size F16 = 2
+type_size BF16 = 2
+type_size Q4_0 = 18
+type_size Q4_1 = 20
+type_size Q5_0 = 22
+type_size Q5_1 = 24
+type_size Q8_0 = 34
+type_size Q8_1 = 36
+type_size Q2K = 84
+type_size Q3K = 110
+type_size Q4K = 144
+type_size Q5K = 176
+type_size Q6K = 210
+type_size Q8K = 292
+
+abbrev pub made : GgmlDType → List ℕ → ℕ → ℕ → TensorInfo
+made t shape offset size = record { ggml_dtype = t; shape = shape; offset = offset; size = size }
+
+-- The dimensions, each put in front of those before it: so the shape has them in reverse order.
+abbrev pub dims : VersionedMagic → Bytes → ℕ → ℕ → List ℕ → Result (List ℕ × ℕ) GgufError
+dims v b zero at acc = Ok (acc, at)
+dims v b (suc n) at acc = then (word (prefix v) b at) (λ d e. dims v b n e (d ∷ acc))
+
+abbrev pub info_of : Bytes → ℕ → Bytes → List ℕ → Result GgmlDType GgufError
+    → Result ((Bytes × TensorInfo) × ℕ) GgufError
+info_of b at name shape (Err e) = Err e
+info_of b at name shape (Ok t) = then (word 8 b at) (λ offset e. Ok ((name, made t shape offset 0), e))
+
+-- A name, the number of dimensions, the dimensions, the type and the offset. The size is 0 until `placed`.
+abbrev pub info : VersionedMagic → Bytes → ℕ → Result ((Bytes × TensorInfo) × ℕ) GgufError
+info v b at = then (string v b at) (λ name next. then (word 4 b next) (λ n start.
+    cond (ltb 4 n) (Err (TooManyDimensions n))
+    (then (dims v b n start []) (λ shape p. then (word 4 b p) (λ code q. info_of b q name shape (dtype code))))))
+
+abbrev pub infos : VersionedMagic → Bytes → ℕ → ℕ → List (Bytes × TensorInfo)
+    → Result (List (Bytes × TensorInfo) × ℕ) GgufError
+infos v b zero at acc = Ok (acc, at)
+infos v b (suc n) at acc = then (info v b at) (λ x e. infos v b n e (acc ++ [ x ]))
+
+-- ---- Where the tensors lie
+
+-- The number of elements, if no product on the way reaches 2^64.
+abbrev pub elements : ℕ → List ℕ → Option ℕ
+elements acc [] = Some acc
+elements acc (d ∷ ds) = cond (ltb (acc * d) (2 ^ 64)) (elements (acc * d) ds) None
+
+abbrev pub size_of_count : GgmlDType → Option ℕ → Result ℕ GgufError
+size_of_count t None = Err SizeOverflow
+size_of_count t (Some n) =
+    cond (eqb (n % block_size t) 0)
+      (cond (ltb (n / block_size t * type_size t) (2 ^ 64)) (Ok (n / block_size t * type_size t)) (Err SizeOverflow))
+      (Err NotWholeBlocks)
+
+abbrev pub size_of : GgmlDType → List ℕ → Result ℕ GgufError
+size_of t shape = size_of_count t (elements 1 shape)
+
+-- One tensor, then the rest by `next`.
+abbrev pub placed_with : ℕ → ℕ → ℕ → List (Bytes × TensorInfo) → Bytes × TensorInfo
+    → (List (Bytes × TensorInfo) → Result (List (Bytes × TensorInfo)) GgufError)
+    → Result ℕ GgufError → Result (List (Bytes × TensorInfo)) GgufError
+placed_with a base len acc x next (Err e) = Err e
+placed_with a base len acc x next (Ok size) =
+    cond (eqb (x.1.offset % a) 0)
+      (cond (ltb len (base + x.1.offset + size)) (Err TensorPastEnd)
+        (next (acc ++ [ (x.0, made x.1.ggml_dtype x.1.shape x.1.offset size) ])))
+      (Err MisalignedTensor)
+
+-- Each tensor, in the order of the names, with its size: its offset is a multiple of `a`, and its bytes, from
+-- `base + offset`, end by `len`.
+abbrev pub placed : ℕ → ℕ → ℕ → List (Bytes × TensorInfo) → List (Bytes × TensorInfo)
+    → Result (List (Bytes × TensorInfo)) GgufError
+placed a base len acc [] = Ok acc
+placed a base len acc (x ∷ rest) =
+    placed_with a base len acc x (λ more. placed a base len more rest) (size_of x.1.ggml_dtype x.1.shape)
+
+-- ---- Names
+
+abbrev pub list_cmp_bytes : Bytes → Bytes → Ordering
+list_cmp_bytes = list_cmp nat_cmp
+
+-- Insert each entry in an ordered map, in turn: a later value replaces an earlier one with the same name.
+abbrev pub table : {K V : Type 0} → (K → K → Ordering) → List (K × V) → List (K × V) → List (K × V)
+table cmp acc [] = acc
+table cmp acc (kv ∷ rest) = table cmp (altered (cmp kv.0) (some kv) (some kv.1) acc) rest
+
+abbrev pub lookup : {V : Type 0} → Bytes → List (Bytes × V) → Option V
+lookup name map = btree_lookup (list_cmp nat_cmp name) map
+
+abbrev pub seen : {A : Type 0} → Option (RefValue A) → Option A
+seen None = None
+seen (Some r) = Some r.now
+
+-- ---- The alignment
+
+abbrev pub alignment_key : Bytes
+alignment_key = [ 103, 101, 110, 101, 114, 97, 108, 46, 97, 108, 105, 103, 110, 109, 101, 110, 116 ]
+
+abbrev pub not_negative : ℤ → ℕ
+not_negative z = cond (ltb_ℤ z (pos 0)) 32 (unsigned 64 z)
+
+abbrev pub alignment_value : Value → ℕ
+alignment_value (U8 x) = x
+alignment_value (I8 z) = not_negative z
+alignment_value (U16 x) = x
+alignment_value (I16 z) = not_negative z
+alignment_value (U32 x) = x
+alignment_value (I32 z) = not_negative z
+alignment_value (U64 _) = 32
+alignment_value (I64 _) = 32
+alignment_value (F32 _) = 32
+alignment_value (F64 _) = 32
+alignment_value (Bool _) = 32
+alignment_value (String _) = 32
+alignment_value (Array _) = 32
+
+abbrev pub alignment_in : Option Value → ℕ
+alignment_in None = 32
+alignment_in (Some x) = alignment_value x
+
+abbrev pub alignment_of : List (Bytes × Value) → ℕ
+alignment_of meta = alignment_in (lookup alignment_key meta)
+
+-- ---- The file
+
+abbrev pub magic : Bytes → Result VersionedMagic GgufError
+magic b = then (word 4 b 0) (λ m next.
+    cond (eqb m 1179993927 || eqb m 1195857222)
+      (then (word 4 b next) (λ version _.
+        cond (eqb version 1) (Ok GgufV1) (cond (eqb version 2) (Ok GgufV2)
+        (cond (eqb version 3) (Ok GgufV3) (Err (UnsupportedVersion version))))))
+      (Err (UnknownMagic m)))
+
+-- Where the tensors' data starts: the end of the infos, rounded up to the alignment.
+abbrev pub data_start : ℕ → ℕ → ℕ
+data_start end a = (end + a - 1) / a * a
+
+abbrev pub content : VersionedMagic → List (Bytes × Value) → List (Bytes × TensorInfo) → ℕ → Content
+content v meta tensors base = record { magic = v; metadata = meta; tensor_infos = tensors; tensor_data_offset = base }
+
+abbrev pub settled : VersionedMagic → List (Bytes × Value) → ℕ → Result (List (Bytes × TensorInfo)) GgufError
+    → Result Content GgufError
+settled v meta base (Err e) = Err e
+settled v meta base (Ok tensors) = Ok (content v meta (table list_cmp_bytes [] tensors) base)
+
+abbrev pub settle : VersionedMagic → Bytes → List (Bytes × Value) → List (Bytes × TensorInfo) → ℕ → ℕ
+    → Result Content GgufError
+settle v b meta tensors end a =
+    cond (eqb a 0 || not (eqb (a % 8) 0)) (Err (BadAlignment a))
+      (settled v meta (data_start end a) (placed a (data_start end a) (length b) [] (table list_cmp_bytes [] tensors)))
+
+abbrev pub finish : VersionedMagic → Bytes → List (Bytes × Value) → List (Bytes × TensorInfo) → ℕ
+    → Result Content GgufError
+finish v b es tensors end =
+    settle v b (table list_cmp_bytes [] es) tensors end (alignment_of (table list_cmp_bytes [] es))
+
+-- The counts, then the entries and the infos, if the counts are at most 2^30 and could fit in what is left.
+abbrev pub body : VersionedMagic → Bytes → ℕ → ℕ → ℕ → Result Content GgufError
+body v b tc kc start =
+    cond (ltb 1073741824 tc) (Err TooManyTensors)
+    (cond (ltb 1073741824 kc) (Err TooManyEntries)
+    (cond (ltb (length b - start) (kc * (prefix v + 5) + tc * (prefix v + 16))) (Err HeaderPastEnd)
+    (then (entries v b kc start []) (λ es p. then (infos v b tc p []) (λ tensors end. finish v b es tensors end)))))
+
+abbrev pub read_from : Bytes → Result VersionedMagic GgufError → Result Content GgufError
+read_from b (Err e) = Err e
+read_from b (Ok v) = then (word (prefix v) b 8) (λ tc next. then (word (prefix v) b next) (λ kc start. body v b tc kc start))
+
+-- What some bytes are as a GGUF file.
+abbrev pub read : Bytes → Result Content GgufError
+read b = read_from b (magic b)
+
+-- ---- Reading what was read
+
+abbrev pub tensor_data_of : Bytes → ℕ → Option TensorInfo → Option Bytes
+tensor_data_of b base None = None
+tensor_data_of b base (Some i) = Some (between b (base + i.offset) (base + i.offset + i.size))
+
+-- The bytes of a tensor, if the content has one of that name.
+abbrev pub tensor_data : Bytes → Content → Bytes → Option Bytes
+tensor_data b c name = tensor_data_of b c.tensor_data_offset (lookup name c.tensor_infos)
+
+abbrev pub string_of : Value → Option Bytes
+string_of (String s) = Some s
+string_of (U8 _) = None
+string_of (I8 _) = None
+string_of (U16 _) = None
+string_of (I16 _) = None
+string_of (U32 _) = None
+string_of (I32 _) = None
+string_of (U64 _) = None
+string_of (I64 _) = None
+string_of (F32 _) = None
+string_of (F64 _) = None
+string_of (Bool _) = None
+string_of (Array _) = None

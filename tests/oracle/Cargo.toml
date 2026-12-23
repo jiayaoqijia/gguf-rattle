@@ -1,0 +1,13 @@
+# Writes the answers that candle-core's GGUF reader gives, for the vector test.
+[package]
+name = "oracle"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+candle-core = { version = "=0.11.1", default-features = false }
+
+[profile.release]
+debug = false

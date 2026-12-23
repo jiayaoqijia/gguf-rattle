@@ -1,0 +1,168 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Numbers
+pub mod Text
+pub mod Drop
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+from Rattle.gguf.crate.needs use
+    u8_at-returns-goal, i8_at-returns-goal, u16_at-returns-goal, i16_at-returns-goal, u32_at-returns-goal, i32_at-returns-goal, u64_at-returns-goal, i64_at-returns-goal
+from Rattle.core.specs.Numbers.Int use signed
+from Rattle.gguf.crate.needs use string_at-loop-out-preserved-goal, string_at-returns-goal
+from Rattle.gguf.crate.proofs.Text use trim-drop, trim-keep, trim-empty
+from Rattle.gguf.crate.proofs.Numbers use one-item, two-items, four-items, eight-items, room-ok, piece, piece-length, word-ok, signed-ok
+from RattleGenerated.Prelude use inl, inr, length, take, Some, ℕ, ◌-◌, ◌≡◌
+from Prim.Native.Nat use suc
+from native.List use get_elem?
+from Rattle.gguf.specs use trim, lookup, read
+from Rattle.gguf.specs.Lemmas.Placed use tensor-fits
+from Rattle.gguf.types use Content, TensorInfo
+from Rattle.gguf.crate.needs use
+    impl-Content-tensor_data-overflow_add-start-goal, impl-Content-tensor_data-cast-start-goal,
+    impl-Content-tensor_data-overflow_add-result-goal, impl-Content-tensor_data-index-requires-goal
+from RattleGenerated.Prelude use List, Ok, ◌+◌, ◌≤◌, ◌<◌, ◌^◌, ◌*◌
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+from Rattle.alloc.specs.Lemmas.Collecting use with_iterators
+from Rattle.core.specs.Traits.Iterator use Lifted, YieldsFirst
+from Rattle.core.specs.Traits.Iterator.Counted use WhileExact, drains_exact
+from Rattle.core.specs.Lemmas.Traits.Iterator use collects_all
+from Rattle.gguf.crate.needs use entries-returns-goal
+from Rattle.std.contracts use
+    collections-btree_map-BTreeMap-read-Hidden, collections-btree_map-BTreeMap-kept_invariants-Hidden
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub u8_at-returns {𝓁} : u8_at-returns-goal {𝓁}
+u8_at-returns known =
+  let ok = sym known.room-end.ensures.value ∙ known.in_ok-end.is in
+  let is = known.index-s.ensures.value in
+  let len = piece _ _ 1 _ _ known.requires ok is in
+  word-ok 1 _ _ _ _ known.requires ok
+    (known.from_le_bytes.ensures.value.0 ∙ ap of_little_endian (one-item _ _ len known.element-s.is ∙ is))
+
+pub i8_at-returns {𝓁} : i8_at-returns-goal {𝓁}
+i8_at-returns known =
+  let ok = sym known.room-end.ensures.value ∙ known.in_ok-end.is in
+  let is = known.index-s.ensures.value in
+  let len = piece _ _ 1 _ _ known.requires ok is in
+  signed-ok 1 _ _ _ _ known.requires ok
+    (known.from_le_bytes.ensures.value ∙ ap (λ w. signed 8 (of_little_endian w)) (one-item _ _ len known.element-s.is ∙ is))
+
+pub u16_at-returns {𝓁} : u16_at-returns-goal {𝓁}
+u16_at-returns known =
+  let ok = sym known.room-end.ensures.value ∙ known.in_ok-end.is in
+  let is = known.index-s.ensures.value in
+  let len = piece _ _ 2 _ _ known.requires ok is in
+  word-ok 2 _ _ _ _ known.requires ok
+    (known.from_le_bytes.ensures.value.0 ∙ ap of_little_endian (two-items _ _ _ len known.element-s.is known.element-s-2.is ∙ is))
+
+pub i16_at-returns {𝓁} : i16_at-returns-goal {𝓁}
+i16_at-returns known =
+  let ok = sym known.room-end.ensures.value ∙ known.in_ok-end.is in
+  let is = known.index-s.ensures.value in
+  let len = piece _ _ 2 _ _ known.requires ok is in
+  signed-ok 2 _ _ _ _ known.requires ok
+    (known.from_le_bytes.ensures.value ∙ ap (λ w. signed 16 (of_little_endian w)) (two-items _ _ _ len known.element-s.is known.element-s-2.is ∙ is))
+
+pub u32_at-returns {𝓁} : u32_at-returns-goal {𝓁}
+u32_at-returns known =
+  let ok = sym known.room-end.ensures.value ∙ known.in_ok-end.is in
+  let is = known.index-s.ensures.value in
+  let len = piece _ _ 4 _ _ known.requires ok is in
+  word-ok 4 _ _ _ _ known.requires ok
+    (known.from_le_bytes.ensures.value.0 ∙ ap of_little_endian (four-items _ _ _ _ _ len known.element-s.is known.element-s-2.is known.element-s-3.is known.element-s-4.is ∙ is))
+
+pub i32_at-returns {𝓁} : i32_at-returns-goal {𝓁}
+i32_at-returns known =
+  let ok = sym known.room-end.ensures.value ∙ known.in_ok-end.is in
+  let is = known.index-s.ensures.value in
+  let len = piece _ _ 4 _ _ known.requires ok is in
+  signed-ok 4 _ _ _ _ known.requires ok
+    (known.from_le_bytes.ensures.value ∙ ap (λ w. signed 32 (of_little_endian w)) (four-items _ _ _ _ _ len known.element-s.is known.element-s-2.is known.element-s-3.is known.element-s-4.is ∙ is))
+
+pub u64_at-returns {𝓁} : u64_at-returns-goal {𝓁}
+u64_at-returns known =
+  let ok = sym known.room-end.ensures.value ∙ known.in_ok-end.is in
+  let is = known.index-s.ensures.value in
+  let len = piece _ _ 8 _ _ known.requires ok is in
+  word-ok 8 _ _ _ _ known.requires ok
+    (known.from_le_bytes.ensures.value.0 ∙ ap of_little_endian (eight-items _ _ _ _ _ _ _ _ _ len known.element-s.is known.element-s-2.is known.element-s-3.is known.element-s-4.is known.element-s-5.is known.element-s-6.is known.element-s-7.is known.element-s-8.is ∙ is))
+
+pub i64_at-returns {𝓁} : i64_at-returns-goal {𝓁}
+i64_at-returns known =
+  let ok = sym known.room-end.ensures.value ∙ known.in_ok-end.is in
+  let is = known.index-s.ensures.value in
+  let len = piece _ _ 8 _ _ known.requires ok is in
+  signed-ok 8 _ _ _ _ known.requires ok
+    (known.from_le_bytes.ensures.value ∙ ap (λ w. signed 64 (of_little_endian w)) (eight-items _ _ _ _ _ _ _ _ _ len known.element-s.is known.element-s-2.is known.element-s-3.is known.element-s-4.is known.element-s-5.is known.element-s-6.is known.element-s-7.is known.element-s-8.is ∙ is))
+
+pub string_at-loop-out-preserved {𝓁} : string_at-loop-out-preserved-goal {𝓁}
+string_at-loop-out-preserved known =
+  let old = known.loop-out.out in
+  let same : known.deref.result.now ≡ old = known.deref.ensures.value in
+  let n = known.len-then-len-gt0.result - 1 in
+  let len : length old ≡ suc n = omega (known.len-then-len-gt0.ensures.value, known.if-len-gt0.is) in
+  let last : get_elem? old n ≡ Some 0 = rw (← same, ← known.if-deref-eq0.is) known.element-value.is in
+  let popped : known.borrow-pop.new ≡ take n old =
+    known.pop.ensures.rest ∙ ap (λ k. take k old) (omega (known.len-then-len-gt0.ensures.value)) in
+  known.loop-out.invariant ∙ sym (trim-drop old n len last) ∙ ap trim (sym popped)
+
+pub string_at-returns {𝓁} : string_at-returns-goal {𝓁}
+string_at-returns known =
+  let out = known.loop-out.out in
+  let kept : trim out ≡ out = elim known.not-then-len-gt0.branch [
+    | inl way ↦ trim-empty out (omega (way.if-len-gt0.is, known.len-2.ensures.value))
+    | inr way ↦
+        trim-keep out (way.len-then-len-gt0.result - 1) way.element-value.value
+          (omega (way.len-then-len-gt0.ensures.value, way.if-len-gt0.is, known.len-2.ensures.value))
+          (rw (← way.deref.ensures.value) way.element-value.is) way.if-deref-eq0.is
+  ] in
+  let read = sym known.length_at-len.ensures.value ∙ known.in_ok-len.is in
+  rw read (grind_qf only (known.if-len-gt1073741824.is, known.if-len-len.is, known.len.ensures.value, known.end.is,
+    known.loop-out.invariant, kept, known.index.ensures.value, known.copy_of-out.ensures.value))
+
+-- A tensor of a file that was read ends inside the file.
+data-inside : (b name : List ℕ) (c : Content) (i : TensorInfo) → read b ≡ Ok c → Some i ≡ lookup name c.tensor_infos
+    → c.tensor_data_offset + i.offset + i.size ≤ length b
+data-inside b name c i h found = (tensor-fits b c h name i (sym found)).2
+
+pub impl-Content-tensor_data-overflow_add-start {𝓁} : impl-Content-tensor_data-overflow_add-start-goal {𝓁}
+impl-Content-tensor_data-overflow_add-start known =
+  let found : Some known.in_ok-info.field-0.now ≡ lookup known.args.name.now known.args.self.now.tensor_infos =
+    rw (← known.copy_of.ensures.value) (rw known.in_ok-info.is at known.get-info.ensures.value) in
+  let inside = data-inside known.args.bytes.now known.args.name.now known.args.self.now known.in_ok-info.field-0.now known.requires found in
+  omega (inside, known.ranges.bytes-length, known.wide_words.address_space)
+
+pub impl-Content-tensor_data-cast-start {𝓁} : impl-Content-tensor_data-cast-start-goal {𝓁}
+impl-Content-tensor_data-cast-start known =
+  let found : Some known.in_ok-info.field-0.now ≡ lookup known.args.name.now known.args.self.now.tensor_infos =
+    rw (← known.copy_of.ensures.value) (rw known.in_ok-info.is at known.get-info.ensures.value) in
+  let inside = data-inside known.args.bytes.now known.args.name.now known.args.self.now known.in_ok-info.field-0.now known.requires found in
+  omega (inside, known.ranges.bytes-length, known.wide_words.address_space)
+
+pub impl-Content-tensor_data-overflow_add-result {𝓁} : impl-Content-tensor_data-overflow_add-result-goal {𝓁}
+impl-Content-tensor_data-overflow_add-result known =
+  let found : Some known.in_ok-info.field-0.now ≡ lookup known.args.name.now known.args.self.now.tensor_infos =
+    rw (← known.copy_of.ensures.value) (rw known.in_ok-info.is at known.get-info.ensures.value) in
+  let inside = data-inside known.args.bytes.now known.args.name.now known.args.self.now known.in_ok-info.field-0.now known.requires found in
+  omega (inside, known.ranges.bytes-length, known.wide_words.address_space, known.start.is)
+
+pub impl-Content-tensor_data-index-requires {𝓁} : impl-Content-tensor_data-index-requires-goal {𝓁}
+impl-Content-tensor_data-index-requires known =
+  let found : Some known.in_ok-info.field-0.now ≡ lookup known.args.name.now known.args.self.now.tensor_infos =
+    rw (← known.copy_of.ensures.value) (rw known.in_ok-info.is at known.get-info.ensures.value) in
+  let inside = data-inside known.args.bytes.now known.args.name.now known.args.self.now known.in_ok-info.field-0.now known.requires found in
+  grind (inside, known.start.is)
+
+pub entries-returns {𝓁}
+    : ⦃the-collections-btree_map-BTreeMap-read : collections-btree_map-BTreeMap-read-Hidden {𝓁}⦄
+    → ⦃the-collections-btree_map-BTreeMap-kept_invariants : collections-btree_map-BTreeMap-kept_invariants-Hidden {𝓁}⦄
+    → entries-returns-goal {𝓁}
+entries-returns g known =
+    let (all, exact, _) = known.into_iter.ensures.value in
+    let drains = collects_all (Lifted (WhileExact YieldsFirst)) known.into_iter.result _ known.collect.ensures.value in
+    drains_exact {𝓁} known.into_iter.result known.collect.result exact drains ∙ all

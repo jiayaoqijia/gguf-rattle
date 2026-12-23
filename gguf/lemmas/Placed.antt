@@ -1,0 +1,165 @@
+-- Where the tensors of a file lie: each one that `read` gives has the bytes that its type and shape need, at an
+-- offset that is a multiple of the alignment, and they end inside the file. The alignment is a multiple of 8 and
+-- the tensors' data starts at a multiple of it.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, ltb, not, true, ℕ, ⊤,
+    ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering
+from Rattle.std.specs.Collections.BTree use Each, altered, lookup as btree_lookup
+from Rattle.gguf.specs.Format use
+    Bytes, alignment_of, body, content, data_start, finish, list_cmp_bytes, lookup, magic, placed, placed_with,
+    read, read_from, settle, settled, size_of, table, then, word, prefix, made, entries, infos
+from Rattle.gguf.types use BadAlignment, HeaderPastEnd, TooManyEntries, TooManyTensors, Content, GgufError, TensorInfo, Value, VersionedMagic
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ---- Maps: every value of a table is a value of its entries
+
+mod _ {K V : Type 0} where
+  pub altered-each : (P : V → Type 0) (q : K → Ordering) (kv : K × V) (acc : List (K × V))
+      → P kv.1 → Each (λ e. P e.1) acc → Each (λ e. P e.1) (altered q (some kv) (some kv.1) acc)
+  altered-each P q kv [] p _ = (p, tt)
+  altered-each P q kv (first ∷ rest) p all = go (q first.0) refl (altered-each P q kv rest p all.1)
+    where
+      go : (o : Ordering) → q first.0 ≡ o → Each (λ e. P e.1) (altered q (some kv) (some kv.1) rest)
+          → Each (λ e. P e.1) (altered q (some kv) (some kv.1) (first ∷ rest))
+      go Less is _ = rw is (p, all)
+      go Equal is _ = rw is (p, all.1)
+      go Greater is later = rw is (all.0, later)
+
+  pub table-each : (P : V → Type 0) (cmp : K → K → Ordering) (acc xs : List (K × V))
+      → Each (λ e. P e.1) acc → Each (λ e. P e.1) xs → Each (λ e. P e.1) (table cmp acc xs)
+  table-each P cmp acc [] all _ = all
+  table-each P cmp acc (kv ∷ rest) all more =
+      table-each P cmp (altered (cmp kv.0) (some kv) (some kv.1) acc) rest (altered-each P (cmp kv.0) kv acc more.0 all) more.1
+
+  pub lookup-each : (P : V → Type 0) (q : K → Ordering) (l : List (K × V)) (v : V)
+      → Each (λ e. P e.1) l → btree_lookup q l ≡ some v → P v
+  lookup-each P q [] v _ found = absurd (cc only (found))
+  lookup-each P q (first ∷ rest) v all found = go (q first.0) refl (lookup-each P q rest v all.1)
+    where
+      go : (o : Ordering) → q first.0 ≡ o → (btree_lookup q rest ≡ some v → P v) → P v
+      go Less is _ = absurd (cc only (rw is at found))
+      go Equal is _ = subst P (cc only (rw is at found)) all.0
+      go Greater is later = later (rw is at found)
+
+-- ---- Taking a read apart
+
+mod _ {A B : Type 0} where
+  pub then-ok : (r : Result (A × ℕ) GgufError) (f : A → ℕ → Result B GgufError) (c : B)
+      → then r f ≡ Ok c → (x : A × ℕ) × (r ≡ Ok x) × (f x.0 x.1 ≡ Ok c)
+  then-ok (Err e) f c h = absurd (cc only (h))
+  then-ok (Ok x) f c h = (x, refl, h)
+
+mod _ {B : Type 0} where
+  pub cond-err : (t : Bool) (e : GgufError) (y : Result B GgufError) (c : B) → cond t (Err e) y ≡ Ok c
+      → (t ≡ false) × (y ≡ Ok c)
+  cond-err true e y c h = absurd (cc only (h))
+  cond-err false e y c h = (refl, h)
+
+  pub cond-ok : (t : Bool) (y : Result B GgufError) (e : GgufError) (c : B) → cond t y (Err e) ≡ Ok c
+      → (t ≡ true) × (y ≡ Ok c)
+  cond-ok true y e c h = (refl, h)
+  cond-ok false y e c h = absurd (cc only (h))
+
+-- What the definition asks of a tensor: its size is what its type and shape need, its offset is a multiple of the
+-- alignment `a`, and its bytes, from `base + offset`, end by `len`.
+abbrev pub Fits : ℕ → ℕ → ℕ → TensorInfo → Type 0
+Fits a base len i = (size_of i.ggml_dtype i.shape ≡ Ok i.size) × (i.offset % a ≡ 0) × (base + i.offset + i.size ≤ len)
+
+abbrev made_of : Bytes × TensorInfo → ℕ → TensorInfo
+made_of x size = made x.1.ggml_dtype x.1.shape x.1.offset size
+
+each-snoc : {A : Type 0} (P : A → Type 0) (l : List A) (x : A) → Each P l → P x → Each P (l ++ [ x ])
+each-snoc P [] x _ p = (p, tt)
+each-snoc P (y ∷ ys) x all p = (all.0, each-snoc P ys x all.1 p)
+
+pub placed-fits : (a base len : ℕ) (acc ts ps : List (Bytes × TensorInfo)) → placed a base len acc ts ≡ Ok ps
+    → Each (λ e. Fits a base len e.1) acc → Each (λ e. Fits a base len e.1) ps
+placed-fits a base len acc [] ps h all = subst (λ l. Each (λ e. Fits a base len e.1) l) (cc only (h)) all
+placed-fits a base len acc (x ∷ rest) ps h all =
+    go (size_of x.1.ggml_dtype x.1.shape) refl (λ more. placed-fits a base len more rest ps)
+  where
+    go : (r : Result ℕ GgufError) → size_of x.1.ggml_dtype x.1.shape ≡ r
+        → ((more : List (Bytes × TensorInfo)) → placed a base len more rest ≡ Ok ps
+            → Each (λ e. Fits a base len e.1) more → Each (λ e. Fits a base len e.1) ps)
+        → Each (λ e. Fits a base len e.1) ps
+    go (Err e) is _ = absurd (cc only (rw is at h))
+    go (Ok size) is later =
+      let step = rw is at h in
+      let aligned = cond-ok _ _ _ _ step in
+      let inside = cond-err _ _ _ _ aligned.1 in
+      let fits : Fits a base len (made_of x size) = (is, grind only (aligned.0), grind only (inside.0)) in
+      later (acc ++ [ (x.0, made_of x size) ]) inside.1
+        (each-snoc (λ e. Fits a base len e.1) acc (x.0, made_of x size) all fits)
+
+-- What `read` knows of a file's tensors.
+pub record Placed (b : Bytes) (c : Content) : Type 0 where
+  pub tensors : List (Bytes × TensorInfo)
+  pub table_is : c.tensor_infos ≡ table list_cmp_bytes [] tensors
+  pub positive : 0 < alignment_of c.metadata
+  pub eights : alignment_of c.metadata % 8 ≡ 0
+  pub start_aligned : c.tensor_data_offset % alignment_of c.metadata ≡ 0
+  pub each_fits : Each (λ e. Fits (alignment_of c.metadata) c.tensor_data_offset (length b) e.1) tensors
+
+rounded : (end a : ℕ) → 0 < a → data_start end a % a ≡ 0
+rounded end a pos = grind
+
+finish-placed : (v : VersionedMagic) (b : Bytes) (es : List (Bytes × Value)) (ts : List (Bytes × TensorInfo)) (end : ℕ)
+    (c : Content) → finish v b es ts end ≡ Ok c → Placed b c
+finish-placed v b es ts end c h =
+  let meta = table list_cmp_bytes [] es in
+  let a = alignment_of meta in
+  let good = cond-err (eqb a 0 || not (eqb (a % 8) 0)) (BadAlignment a)
+    (settled v meta (data_start end a) (placed a (data_start end a) (length b) [] (table list_cmp_bytes [] ts))) c h in
+  go (placed a (data_start end a) (length b) [] (table list_cmp_bytes [] ts)) refl good.1 good.0
+  where
+    go : (r : _) → placed (alignment_of (table list_cmp_bytes [] es)) (data_start end (alignment_of (table list_cmp_bytes [] es))) (length b) [] (table list_cmp_bytes [] ts) ≡ r
+        → settled v (table list_cmp_bytes [] es) (data_start end (alignment_of (table list_cmp_bytes [] es))) r ≡ Ok c
+        → (eqb (alignment_of (table list_cmp_bytes [] es)) 0 || not (eqb (alignment_of (table list_cmp_bytes [] es) % 8) 0)) ≡ false
+        → Placed b c
+    go (Err e) _ s _ = absurd (cc only (s))
+    go (Ok ps) is s ok =
+      let a = alignment_of (table list_cmp_bytes [] es) in
+      let made : content v (table list_cmp_bytes [] es) (table list_cmp_bytes [] ps) (data_start end a) ≡ c = cc only (s) in
+      subst (λ c2. Placed b c2) made record {
+        tensors = ps;
+        table_is = refl;
+        positive = grind only (ok);
+        eights = grind only (ok);
+        start_aligned = rounded end a (grind only (ok));
+        each_fits = placed-fits a (data_start end a) (length b) [] (table list_cmp_bytes [] ts) ps is tt;
+      }
+
+body-placed : (v : VersionedMagic) (b : Bytes) (tc kc start : ℕ) (c : Content) → body v b tc kc start ≡ Ok c → Placed b c
+body-placed v b tc kc start c h =
+  let rest = then (entries v b kc start []) (λ es q. then (infos v b tc q []) (λ ts end. finish v b es ts end)) in
+  let room = cond (ltb (length b - start) (kc * (prefix v + 5) + tc * (prefix v + 16))) (Err HeaderPastEnd) rest in
+  let c1 = cond-err (ltb 1073741824 tc) TooManyTensors (cond (ltb 1073741824 kc) (Err TooManyEntries) room) c h in
+  let c2 = cond-err (ltb 1073741824 kc) TooManyEntries room c c1.1 in
+  let c3 = cond-err (ltb (length b - start) (kc * (prefix v + 5) + tc * (prefix v + 16))) HeaderPastEnd rest c c2.1 in
+  let s1 = then-ok (entries v b kc start []) (λ es q. then (infos v b tc q []) (λ ts end. finish v b es ts end)) c c3.1 in
+  let s2 = then-ok (infos v b tc s1.0.1 []) (λ ts end. finish v b s1.0.0 ts end) c s1.2 in
+  finish-placed v b s1.0.0 s2.0.0 s2.0.1 c s2.2
+
+from-placed : (b : Bytes) (m : Result VersionedMagic GgufError) (c : Content) → read_from b m ≡ Ok c → Placed b c
+from-placed b (Err e) c h = absurd (cc only (h))
+from-placed b (Ok v) c h =
+  let s1 = then-ok (word (prefix v) b 8) (λ tc next. then (word (prefix v) b next) (λ kc start. body v b tc kc start)) c h in
+  let s2 = then-ok (word (prefix v) b s1.0.1) (λ kc start. body v b s1.0.0 kc start) c s1.2 in
+  body-placed v b s1.0.0 s2.0.0 s2.0.1 c s2.2
+
+pub read-placed : (b : Bytes) (c : Content) → read b ≡ Ok c → Placed b c
+read-placed b c h = from-placed b (magic b) c h
+
+-- Each tensor that a file has, by its name, lies in the file as the definition asks.
+pub tensor-fits : (b : Bytes) (c : Content) → read b ≡ Ok c → (name : Bytes) (i : TensorInfo)
+    → lookup name c.tensor_infos ≡ Some i → Fits (alignment_of c.metadata) c.tensor_data_offset (length b) i
+tensor-fits b c h name i found =
+  let p = read-placed b c h in
+  let F = Fits (alignment_of c.metadata) c.tensor_data_offset (length b) in
+  let all = table-each F list_cmp_bytes [] p.tensors tt p.each_fits in
+  lookup-each F (list_cmp_bytes name) c.tensor_infos i
+    (subst (λ t. Each (λ e. F e.1) t) (sym p.table_is) all) found

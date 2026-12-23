@@ -1,0 +1,97 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+use Rattle.gguf.crate.given as given
+from Rattle.gguf.crate.given use
+    array_at-given, by_name-given, copy_of-given, elements-given, entries_at-given, info_at-given, infos_at-given,
+    place-given, string_at-given
+from Rattle.gguf.specs use dims, entries, infos, items, placed, table, trim, value
+from Rattle.gguf.specs use elements as elements_spec
+from Rattle.gguf.types use Array, Value, Value-list, Value-list-cons, Value-list-nil
+from Rattle.std.contracts use
+    collections-btree_map-BTreeMap-read-Hidden, collections-btree_map-BTreeMap-kept_invariants-Hidden
+from Rattle.core.specs.Sequences.Slice use between
+from RattleGenerated.Prelude use List, [], length, ℕ, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌, ◌<◌
+
+-- How many values there are in one, with itself.
+abbrev mutual
+  pub size : Value → ℕ
+  size (Array items) = 1 + size_of_items items
+  size _ = 1
+
+  pub size_of_items : Value-list → ℕ
+  size_of_items Value-list-nil = 0
+  size_of_items (Value-list-cons item rest) = size item + size_of_items rest
+
+abbrev pub Value-impl-Drop-drop-size {𝓁} : given.Value-impl-Drop-drop-size-type {𝓁}
+Value-impl-Drop-drop-size = size
+
+-- Each call is at a greater depth, and arrays stop at 64.
+abbrev pub value_at-size {𝓁} : given.value_at-size-type {𝓁}
+value_at-size _ _ _ _ depth = 2 * (65 - depth) + 1
+
+abbrev pub array_at-size {𝓁} : given.array_at-size-type {𝓁}
+array_at-size _ _ _ depth = 2 * (65 - depth)
+
+abbrev pub copy_of {𝓁} : copy_of-given {𝓁, _}
+copy_of = record {
+  loop-b = λ now. now.out ++ now.b-iterator ≡ now.bytes.now;
+}
+
+abbrev pub elements {𝓁} : elements-given {𝓁, _}
+elements = record {
+  loop-d = λ now. elements_spec now.count now.d-iterator ≡ elements_spec 1 now.shape.now;
+}
+
+abbrev pub by_name {𝓁}
+    : ⦃the-collections-btree_map-BTreeMap-read : collections-btree_map-BTreeMap-read-Hidden {𝓁}⦄
+    → ⦃the-collections-btree_map-BTreeMap-kept_invariants : collections-btree_map-BTreeMap-kept_invariants-Hidden {𝓁}⦄
+    → (g : _) → by_name-given {𝓁, _} g
+by_name g = record {
+  loop-kv = λ now. table g.K-Ord.cmp now.map now.kv-iterator ≡ table g.K-Ord.cmp [] now.args.members;
+}
+
+abbrev pub string_at {𝓁} : string_at-given {𝓁, _}
+string_at = record {
+  loop-out = λ now. trim (between now.bytes.now now.start now.end) ≡ trim now.out;
+  loop-out-measure = λ now. length now.out;
+}
+
+abbrev pub array_at {𝓁} : array_at-given {𝓁, _}
+array_at = record {
+  loop-i = λ now.
+    (items (value (64 - now.depth) now.magic now.t) now.bytes.now (now.len - now.i) now.p now.items
+      ≡ items (value (64 - now.depth) now.magic now.t) now.bytes.now now.len now.start [])
+    × (now.i ≤ now.len) × (now.p ≤ length now.bytes.now);
+  loop-i-measure = λ now. now.len - now.i;
+}
+
+abbrev pub entries_at {𝓁} : entries_at-given {𝓁, _}
+entries_at = record {
+  loop-i = λ now.
+    (entries now.magic now.bytes.now (now.count - now.i) now.p now.out ≡ entries now.magic now.bytes.now now.count now.pos [])
+    × (now.i ≤ now.count) × (now.p ≤ length now.bytes.now);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub infos_at {𝓁} : infos_at-given {𝓁, _}
+infos_at = record {
+  loop-i = λ now.
+    (infos now.magic now.bytes.now (now.count - now.i) now.p now.out ≡ infos now.magic now.bytes.now now.count now.pos [])
+    × (now.i ≤ now.count) × (now.p ≤ length now.bytes.now);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub info_at {𝓁} : info_at-given {𝓁, _}
+info_at = record {
+  loop-i = λ now.
+    (dims now.magic now.bytes.now (now.n - now.i) now.p now.shape ≡ dims now.magic now.bytes.now now.n now.start [])
+    × (now.i ≤ now.n) × (now.p ≤ length now.bytes.now);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub place {𝓁} : place-given {𝓁, _}
+place = record {
+  loop-entry = λ now. placed now.alignment now.base now.len now.out now.entry-iterator
+    ≡ placed now.alignment now.base now.len [] now.args.infos;
+}

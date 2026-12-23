@@ -1,0 +1,165 @@
+// Copyright 2026 The gguf-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Writes a small GGUF file by hand, reads it, and refuses two copies that are broken in one place. `end_of` is
+//! proved never to point past the file's end, by the library's lemma `tensor-fits`.
+
+#![targets("x86_64-linux")]
+
+use gguf::{Content, GgmlDType, GgufError, Value};
+
+ghost { from Rattle.gguf.specs.Format use read as gguf_read };
+
+/// Where a tensor's bytes end in the file. For any file that `Content::read` accepts, this is inside the file: the
+/// lemma `tensor-fits` says that each tensor's bytes, as many as its type and shape need, end by the file's end.
+#[total]
+pub fn end_of(bytes: &[u8], content: &Content, name: &[u8]) -> Option<u64>
+    requires { gguf_read bytes.now ≡ Ok content.now }
+    ensures { (e : ℕ) → result ≡ Some e → e ≤ length bytes.now }
+{
+    let info = content.tensor_info(name)?;
+    Some(content.tensor_data_offset + info.offset + info.size)
+}
+
+#[unconfined]
+fn push_u32(out: &mut Vec<u8>, x: u32) {
+    for b in x.to_le_bytes() {
+        out.push(b);
+    }
+}
+
+#[unconfined]
+fn push_u64(out: &mut Vec<u8>, x: u64) {
+    for b in x.to_le_bytes() {
+        out.push(b);
+    }
+}
+
+#[unconfined]
+fn push_text(out: &mut Vec<u8>, s: &str) {
+    push_u64(out, s.len() as u64);
+    for &b in s.as_bytes() {
+        out.push(b);
+    }
+}
+
+#[unconfined]
+fn pad(out: &mut Vec<u8>) {
+    while out.len() % 32 != 0 {
+        out.push(0);
+    }
+}
+
+/// A version 3 file with four metadata entries and two tensors: two F32 numbers, and one block of Q8_0.
+#[unconfined]
+fn demo(moved: bool) -> Vec<u8> {
+    let mut f: Vec<u8> = Vec::new();
+    push_u32(&mut f, 0x46554747);
+    push_u32(&mut f, 3);
+    push_u64(&mut f, 2);
+    push_u64(&mut f, 4);
+    push_text(&mut f, "general.name");
+    push_u32(&mut f, 8);
+    push_text(&mut f, "demo");
+    push_text(&mut f, "demo.layers");
+    push_u32(&mut f, 4);
+    push_u32(&mut f, 2);
+    push_text(&mut f, "demo.scale");
+    push_u32(&mut f, 6);
+    push_u32(&mut f, 0x3f000000);
+    push_text(&mut f, "demo.ids");
+    push_u32(&mut f, 9);
+    push_u32(&mut f, 0);
+    push_u64(&mut f, 3);
+    f.push(7);
+    f.push(8);
+    f.push(9);
+    push_text(&mut f, "w");
+    push_u32(&mut f, 1);
+    push_u64(&mut f, 2);
+    push_u32(&mut f, 0);
+    push_u64(&mut f, 0);
+    push_text(&mut f, "q");
+    push_u32(&mut f, 1);
+    push_u64(&mut f, 32);
+    push_u32(&mut f, 8);
+    push_u64(&mut f, if moved { 33 } else { 32 });
+    pad(&mut f);
+    push_u32(&mut f, 0x3f800000);
+    push_u32(&mut f, 0x40000000);
+    pad(&mut f);
+    let mut i: u8 = 0;
+    while i < 34 {
+        f.push(i);
+        i += 1;
+    }
+    f
+}
+
+#[unconfined]
+fn kind(e: &GgufError) -> &'static str {
+    match e {
+        GgufError::TensorPastEnd => "TensorPastEnd",
+        GgufError::MisalignedTensor => "MisalignedTensor",
+        GgufError::UnexpectedEnd => "UnexpectedEnd",
+        GgufError::HeaderPastEnd => "HeaderPastEnd",
+        GgufError::StringPastEnd => "StringPastEnd",
+        GgufError::ArrayPastEnd => "ArrayPastEnd",
+        _ => "another error",
+    }
+}
+
+#[unconfined]
+fn dtype(t: GgmlDType) -> &'static str {
+    match t {
+        GgmlDType::F32 => "F32",
+        GgmlDType::Q8_0 => "Q8_0",
+        _ => "another type",
+    }
+}
+
+#[unconfined]
+fn show(bytes: &[u8], content: &Content, name: &str)
+    requires { gguf_read bytes.now ≡ Ok content.now }
+{
+    match content.tensor_info(name.as_bytes()) {
+        Some(info) => {
+            let end = end_of(bytes, content, name.as_bytes()).unwrap_or(0);
+            println!("{}: {} {:?}, {} bytes, ending at {} of {}", name, dtype(info.ggml_dtype), info.shape, info.size, end,
+                bytes.len());
+        }
+        None => println!("{}: none", name),
+    }
+}
+
+#[unconfined]
+fn main() {
+    let file = demo(false);
+    match Content::read(&file) {
+        Ok(content) => {
+            println!("file of {} bytes: {} metadata entries, {} tensors, data from {}", file.len(),
+                content.metadata.len(), content.tensor_infos.len(), content.tensor_data_offset);
+            match content.get("general.name".as_bytes()) {
+                Some(Value::String(s)) => println!("general.name: {}", String::from_utf8_lossy(s)),
+                _ => println!("general.name: none"),
+            }
+            match content.get("demo.ids".as_bytes()) {
+                Some(Value::Array(items)) => println!("demo.ids: an array of {} items", items.len()),
+                _ => println!("demo.ids: none"),
+            }
+            show(&file, &content, "w");
+            show(&file, &content, "q");
+        }
+        Err(e) => println!("refused: {}", kind(&e)),
+    }
+    let short = &file[..file.len() / 2];
+    match Content::read(short) {
+        Ok(_) => println!("cut in half: read"),
+        Err(e) => println!("cut in half: {}", kind(&e)),
+    }
+    let moved = demo(true);
+    match Content::read(&moved) {
+        Ok(_) => println!("offset moved by one: read"),
+        Err(e) => println!("offset moved by one: {}", kind(&e)),
+    }
+}

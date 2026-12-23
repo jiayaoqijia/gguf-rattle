@@ -1,0 +1,29 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Some, [], cond, eqb, false, length, take, true, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌
+from Rattle.gguf.specs use trim, trim_from, take_n
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length-take_of_le
+from std.Path use ap, refl, sym, ◌∙◌
+
+-- Dropping a zero at the end leaves the trimmed string as it was.
+pub trim-drop : (s : List ℕ) (n : ℕ) → length s ≡ suc n → get_elem? s n ≡ Some 0 → trim (take n s) ≡ trim s
+trim-drop s n len last =
+  let lt : n < length s = omega (len) in
+  let at : get_or s n 1 ≡ 0 = cc (get_elem?-eq-get_or s 1 lt, last) in
+  let shorter : length (take n s) ≡ n = length-take_of_le n s (omega (len)) in
+  let step : trim_from (suc n) s ≡ trim_from n (take n s) = rw at refl in
+  rw (shorter, len) (sym step)
+
+-- A string that ends in some other byte is trimmed already.
+pub trim-keep : (s : List ℕ) (n v : ℕ) → length s ≡ suc n → get_elem? s n ≡ Some v → v ≢ 0 → trim s ≡ s
+trim-keep s n v len last other = go (eqb v 0) refl
+  where
+    go : (c : Bool) → eqb v 0 ≡ c → trim s ≡ s
+    go true is = absurd (other (grind only (is)))
+    go false is =
+      let lt : n < length s = omega (len) in
+      let at : get_or s n 1 ≡ v = cc (get_elem?-eq-get_or s 1 lt, last) in
+      rw (len, at, is) refl
+
+pub trim-empty : (s : List ℕ) → length s ≡ 0 → trim s ≡ s
+trim-empty s len = rw len refl

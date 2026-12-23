@@ -1,0 +1,38 @@
+-- Copyright 2026 The gguf-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.example.crate.needs use end_of-overflow_add-result-goal, end_of-overflow_add-result-2-goal, end_of-returns-goal
+from Rattle.gguf.specs.Format use lookup
+from Rattle.gguf.specs.Lemmas.Placed use tensor-fits
+from RattleGenerated.Prelude use Some, ◌≡◌, ◌+◌
+from std.Path use sym
+
+-- The tensor that the name finds is one of the file's, so by the lemma its bytes end inside the file.
+pub end_of-overflow_add-result {𝓁} : end_of-overflow_add-result-goal {𝓁}
+end_of-overflow_add-result known =
+    let found : Some known.in_ok-info.field-0.now ≡ lookup known.args.name.now known.args.content.now.tensor_infos =
+      rw known.in_ok-info.is at known.tensor_info-info.ensures.value in
+    let fits = (tensor-fits known.args.bytes.now known.args.content.now known.requires known.args.name.now
+      known.in_ok-info.field-0.now (sym found)).2 in
+    omega (fits, known.ranges.bytes-length, known.wide_words.address_space)
+
+pub end_of-overflow_add-result-2 {𝓁} : end_of-overflow_add-result-2-goal {𝓁}
+end_of-overflow_add-result-2 known =
+    let found : Some known.in_ok-info.field-0.now ≡ lookup known.args.name.now known.args.content.now.tensor_infos =
+      rw known.in_ok-info.is at known.tensor_info-info.ensures.value in
+    let fits = (tensor-fits known.args.bytes.now known.args.content.now known.requires known.args.name.now
+      known.in_ok-info.field-0.now (sym found)).2 in
+    omega (fits, known.ranges.bytes-length, known.wide_words.address_space)
+
+pub end_of-returns {𝓁} : end_of-returns-goal {𝓁}
+end_of-returns known e is =
+    let found : Some known.in_ok-info.field-0.now ≡ lookup known.args.name.now known.args.content.now.tensor_infos =
+      rw known.in_ok-info.is at known.tensor_info-info.ensures.value in
+    let fits = (tensor-fits known.args.bytes.now known.args.content.now known.requires known.args.name.now
+      known.in_ok-info.field-0.now (sym found)).2 in
+    let same : e ≡ (known.args.content.now.tensor_data_offset + known.in_ok-info.field-0.now.offset) + known.in_ok-info.field-0.now.size = cc (is) in
+    omega (fits, same)

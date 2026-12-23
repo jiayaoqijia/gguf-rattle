@@ -1,0 +1,15 @@
+{
+  "name": "gguf-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use gguf-rattle, a reader of the GGUF model file format with proofs for Rattle, following candle-core's gguf_file.rs: Content::read accepts exactly the files of a written definition, with their metadata and tensor infos, refuses every other byte string without a panic, and every tensor's bytes lie inside the file, aligned, with the size its type and shape need.",
+  "plugins": [
+    {
+      "name": "gguf-rattle",
+      "source": "./",
+      "description": "Use gguf-rattle, a reader of the GGUF model file format with proofs for Rattle, following candle-core's gguf_file.rs: Content::read accepts exactly the files of a written definition, with their metadata and tensor infos, refuses every other byte string without a panic, and every tensor's bytes lie inside the file, aligned, with the size its type and shape need."
+    }
+  ]
+}
